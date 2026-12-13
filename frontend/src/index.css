@@ -1,1 +1,9 @@
 @import "tailwindcss";
+
+.markdown p { margin-bottom: 0.5rem; }
+.markdown ul { list-style: disc; margin-left: 1.25rem; margin-bottom: 0.5rem; }
+.markdown ol { list-style: decimal; margin-left: 1.25rem; margin-bottom: 0.5rem; }
+.markdown strong { font-weight: 600; }
+.markdown table { border-collapse: collapse; margin-bottom: 0.5rem; font-size: 0.8rem; display: block; overflow-x: auto; }
+.markdown th, .markdown td { border: 1px solid #d1d5db; padding: 0.25rem 0.5rem; text-align: left; }
+.markdown th { background: #e5e7eb; }
