@@ -1,7 +1,9 @@
 import json
 import time
 from dataclasses import dataclass
+import live_products
 from llm import ask_llm
+from ranking import rank_products
 from rag import search_products
 
 VALID_CATEGORIES = ["Electronics", "Footwear", "Accessories", "Clothing", "Home"]
@@ -28,6 +30,12 @@ def prefer_profile(matches, profile, n):
     return ranked[:n]
 
 
+def profile_query(profile):
+    """A live search phrase built from the profile, for vague questions like 'suggest something for me'."""
+    interests = (profile or {}).get("interests") or []
+    return f"{interests[0].lower()}" if interests else None
+
+
 def parse_json(raw):
     try:
         return json.loads(raw.replace("```json", "").replace("```", "").strip())
@@ -35,21 +43,34 @@ def parse_json(raw):
         return None
 
 
-def card(m, reason=""):
-    """The product fields the frontend needs. Live products will add image, url and store."""
+def line(m):
+    return f"{m['text']} | Rs {m['price']} | rating {m.get('rating') or 'n/a'}"
+
+
+def fallback_reason(m):
+    if m.get("rating"):
+        return f"Rated {m['rating']} from {m.get('rating_count') or 0} ratings at Rs {m['price']}."
+    return f"Priced at Rs {m['price']}."
+
+
+def card(m, reason="", basis=None):
     return {
         "id": m["id"],
         "name": m["name"],
         "category": m.get("category"),
         "price": m["price"],
         "rating": m.get("rating"),
+        "rating_count": m.get("rating_count"),
         "image": m.get("image"),
         "url": m.get("url"),
         "store": m.get("store"),
+        "delivery": m.get("delivery"),
         "reason": reason,
+        "basis": basis,
     }
 
 
+# Catalog mode: the LLM chooses the top pick from the local catalog
 JSON_RULES = (
     ' Reply with ONLY a JSON object: {"summary": "one friendly sentence", '
     '"top_pick": {"id": "P1", "reason": "1-2 specific sentences on why it is the best fit, '
@@ -59,6 +80,17 @@ JSON_RULES = (
     "and set top_pick to null if nothing fits."
 )
 
+# Live mode: our code has already ranked the listings; the LLM only filters and explains
+LIVE_ROLE = (
+    "You help a shopper choose from live store listings that our scoring system has ALREADY ranked. "
+    "Do not re-rank. For EVERY candidate, decide whether it is the kind of product the customer asked for "
+    "(set relevant to false for accessories, cases, spare parts or clearly different products), "
+    "and write a short standalone reason (1-2 sentences) why it fits. Use only the title, price, rating, "
+    "number of ratings and store shown, never invent specifications, and never mention ranking. "
+    'Reply with ONLY a JSON object: {"summary": "one friendly sentence", '
+    '"assessments": [{"id": "P1", "relevant": true, "reason": "..."}]}.'
+)
+
 
 @dataclass
 class Agent:
@@ -66,24 +98,37 @@ class Agent:
     role: str
     n_results: int = 4
     personalize: bool = True        # use the shopper profile
-    profile_in_query: bool = False  # also enrich the search query with the profile
+    profile_in_query: bool = False  # also enrich the catalog search query with the profile
     structured: bool = False        # return a top pick + alternatives instead of free text
+    use_live: bool = False          # try live store listings before the local catalog
 
-    def run(self, question: str, filters: dict | None = None, profile: dict | None = None) -> dict:
+    def run(self, question, filters=None, profile=None, search_query=None):
         filters = filters or {}
         use_profile = bool(profile) and self.personalize
 
         t0 = time.perf_counter()
-        query = question
-        if use_profile and self.profile_in_query:
-            hints = profile.get("interests", []) + profile.get("liked_names", [])
-            if hints:
-                query += ". Shopper likes: " + ", ".join(hints)
+        mode, matches = "catalog", []
 
-        fetch = self.n_results + 2 if use_profile else self.n_results
-        matches = search_products(query, n_results=fetch, **filters)
-        if use_profile:
-            matches = prefer_profile(matches, profile, self.n_results)
+        # 1. Live listings, when configured and we know what to search for
+        if self.use_live and live_products.is_configured():
+            live_query = search_query or (profile_query(profile) if use_profile else None)
+            if live_query:
+                found = live_products.search_live(live_query, filters.get("max_price"))
+                if found:
+                    mode = "live"
+                    matches = rank_products(found, filters.get("max_price"))[:8]
+
+        # 2. Otherwise the local catalog (semantic search)
+        if not matches:
+            query = question
+            if use_profile and self.profile_in_query:
+                hints = profile.get("interests", []) + profile.get("liked_names", [])
+                if hints:
+                    query += ". Shopper likes: " + ", ".join(hints)
+            fetch = self.n_results + 2 if use_profile else self.n_results
+            matches = search_products(query, n_results=fetch, **filters)
+            if use_profile:
+                matches = prefer_profile(matches, profile, self.n_results)
         t_retrieve = time.perf_counter() - t0
 
         if not matches:
@@ -95,12 +140,15 @@ class Agent:
                 "sources": [],
                 "filters": filters,
                 "personalized": False,
+                "mode": mode,
                 "timings": {"retrieve": round(t_retrieve, 2), "generate": 0},
             }
 
         t1 = time.perf_counter()
         active_profile = profile if use_profile else None
-        if self.structured:
+        if mode == "live":
+            result = self._ranked_live(question, matches, active_profile)
+        elif self.structured:
             result = self._structured(question, matches, active_profile)
         else:
             result = self._text(question, matches, active_profile)
@@ -111,14 +159,13 @@ class Agent:
             "sources": [m["name"] for m in matches],
             "filters": filters,
             "personalized": use_profile,
+            "mode": mode,
             "timings": {"retrieve": round(t_retrieve, 2), "generate": round(t_generate, 2)},
         })
         return result
 
     def _text(self, question, matches, profile):
-        context = "\n".join(
-            f"- {m['text']} | Rs {m['price']} | rating {m['rating']}" for m in matches
-        )
+        context = "\n".join(f"- {line(m)}" for m in matches)
         prompt = f"Retrieved products:\n{context}\n\n"
         if profile:
             prompt += profile_text(profile) + "\n\n"
@@ -127,10 +174,7 @@ class Agent:
 
     def _structured(self, question, matches, profile):
         candidates = {f"P{i + 1}": m for i, m in enumerate(matches)}
-        context = "\n".join(
-            f"{pid}: {m['text']} | Rs {m['price']} | rating {m['rating']}"
-            for pid, m in candidates.items()
-        )
+        context = "\n".join(f"{pid}: {line(m)}" for pid, m in candidates.items())
         prompt = f"Candidate products:\n{context}\n\n"
         if profile:
             prompt += profile_text(profile) + "\n\n"
@@ -138,7 +182,6 @@ class Agent:
 
         data = parse_json(ask_llm(prompt, self.role + JSON_RULES, json_output=True))
 
-        # The model's answer could not be read: fall back to the closest match
         if not isinstance(data, dict):
             return {
                 "answer": "Here is the closest match I found for your request.",
@@ -148,19 +191,58 @@ class Agent:
         summary = str(data.get("summary") or "Here is my pick for you.")
         top = data.get("top_pick")
         if not (isinstance(top, dict) and top.get("id") in candidates):
-            return {"answer": summary, "picks": None}   # nothing fits
+            return {"answer": summary, "picks": None}
 
-        alternatives = []
+        alternatives, used = [], {top["id"]}
         for alt in data.get("alternatives") or []:
             if (isinstance(alt, dict) and alt.get("id") in candidates
-                    and alt["id"] != top["id"] and len(alternatives) < 2
-                    and all(a["id"] != candidates[alt["id"]]["id"] for a in alternatives)):
+                    and alt["id"] not in used and len(alternatives) < 2):
+                used.add(alt["id"])
                 alternatives.append(card(candidates[alt["id"]], str(alt.get("reason", ""))))
 
         return {
             "answer": summary,
             "picks": {"top": card(candidates[top["id"]], str(top.get("reason", ""))),
                       "alternatives": alternatives},
+        }
+
+    def _ranked_live(self, question, matches, profile):
+        """matches are already sorted best-first by our score. The LLM only filters and explains."""
+        candidates = {f"P{i + 1}": m for i, m in enumerate(matches)}
+        context = "\n".join(f"{pid}: {line(m)}" for pid, m in candidates.items())
+        prompt = f"Candidate listings:\n{context}\n\n"
+        if profile:
+            prompt += profile_text(profile) + "\n\n"
+        prompt += f"Customer message: {question}"
+
+        system = LIVE_ROLE + (PERSONAL_NOTE if profile else "")
+        data = parse_json(ask_llm(prompt, system, json_output=True))
+
+        summary, assessments = "Here are the best matches I found.", {}
+        if isinstance(data, dict):
+            summary = str(data.get("summary") or summary)
+            for a in data.get("assessments") or []:
+                if isinstance(a, dict) and a.get("id") in candidates:
+                    assessments[a["id"]] = a
+
+        ordered = []
+        for pid, m in candidates.items():          # keeps our ranking order
+            a = assessments.get(pid, {})
+            if a.get("relevant") is False:
+                continue
+            ordered.append((m, str(a.get("reason") or fallback_reason(m))))
+
+        if not ordered:
+            return {"answer": summary, "picks": None}
+
+        top, top_reason = ordered[0]
+        basis = f"Ranked #1 of {len(ordered)} by rating confidence and price"
+        return {
+            "answer": summary,
+            "picks": {
+                "top": card(top, top_reason, basis),
+                "alternatives": [card(m, r) for m, r in ordered[1:3]],
+            },
         }
 
 
@@ -181,6 +263,7 @@ AGENTS = {
         n_results=4,
         profile_in_query=True,
         structured=True,
+        use_live=True,
     ),
     "compare": Agent(
         name="Comparison Agent",
@@ -212,12 +295,15 @@ PLANNER_PROMPT = (
     '"qa" (asks a specific question about one product\'s features).\n'
     '"max_price": a number in rupees if the customer states a budget, otherwise null.\n'
     '"category": one of Electronics, Footwear, Accessories, Clothing, Home ONLY if the customer '
-    "clearly names that type of product, otherwise null."
+    "clearly names that type of product, otherwise null.\n"
+    '"search_query": the plain product type in 2 to 4 words, such as "wireless earbuds" or '
+    '"travel backpack", with no budget words and no adjectives like best or cheap; '
+    'null if the message names no product need (for example "suggest something for me").'
 )
 
 
 def plan(question: str):
-    """One fast LLM call that picks the agent AND extracts search filters."""
+    """One fast LLM call that picks the agent, extracts filters and writes a search phrase."""
     raw = ask_llm(question, PLANNER_PROMPT, json_output=True, level="minimal")
     data = parse_json(raw) or {}
 
@@ -230,15 +316,18 @@ def plan(question: str):
     if data.get("category") in VALID_CATEGORIES:
         filters["category"] = data["category"]
 
-    return agent_key, filters
+    sq = data.get("search_query")
+    search_query = sq.strip() if isinstance(sq, str) and sq.strip() else None
+
+    return agent_key, filters, search_query
 
 
 def handle(question: str, profile: dict | None = None) -> dict:
     t0 = time.perf_counter()
-    agent_key, filters = plan(question)
+    agent_key, filters, search_query = plan(question)
     t_plan = time.perf_counter() - t0
 
-    result = AGENTS[agent_key].run(question, filters, profile)
+    result = AGENTS[agent_key].run(question, filters, profile, search_query)
     result["timings"]["plan"] = round(t_plan, 2)
     result["timings"]["total"] = round(time.perf_counter() - t0, 2)
-    return result   
+    return result

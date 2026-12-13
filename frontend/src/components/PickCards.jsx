@@ -19,13 +19,22 @@ function ProductCard({ product, highlight }) {
       <h4 className="font-semibold text-gray-900">{product.name}</h4>
       <div className="flex justify-between items-center mt-1 text-sm">
         <span className="font-bold">Rs {product.price}</span>
-        {product.rating ? <span className="text-yellow-600">Rating: {product.rating}</span> : null}
+        {product.rating ? (
+          <span className="text-yellow-600">
+            Rating: {product.rating}
+            {product.rating_count ? ` (${Number(product.rating_count).toLocaleString('en-IN')})` : ''}
+          </span>
+        ) : null}
       </div>
+      {product.delivery && <p className="text-xs text-gray-500 mt-1">{product.delivery}</p>}
       {product.reason && (
         <p className="mt-2 text-sm text-gray-600">
           <span className="font-semibold text-gray-800">Why: </span>
           {product.reason}
         </p>
+      )}
+            {product.basis && (
+        <p className="mt-2 text-xs font-medium text-indigo-700">{product.basis}</p>
       )}
       {product.url && (
         <a
@@ -34,7 +43,7 @@ function ProductCard({ product, highlight }) {
           rel="noreferrer"
           className="inline-block mt-3 text-sm font-medium text-indigo-600 hover:underline"
         >
-          View on {product.store || 'store'}
+          View offers
         </a>
       )}
     </div>
@@ -42,6 +51,9 @@ function ProductCard({ product, highlight }) {
 }
 
 export default function PickCards({ picks }) {
+  const all = [picks.top, ...picks.alternatives]
+  const isLive = all.some((p) => p.url)
+
   return (
     <div className="mt-3 space-y-3">
       <ProductCard product={picks.top} highlight />
@@ -54,6 +66,11 @@ export default function PickCards({ picks }) {
             ))}
           </div>
         </>
+      )}
+      {isLive && (
+        <p className="text-xs text-gray-400">
+          Prices come from Google Shopping and may change. Check the store before buying.
+        </p>
       )}
     </div>
   )

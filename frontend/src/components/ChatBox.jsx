@@ -69,6 +69,7 @@ export default function ChatBox({ user }) {
           filters: data.filters,
           personalized: data.personalized,
           picks: data.picks,
+          mode: data.mode,
           timings: data.timings,
           forUser: user?.name,
         },
@@ -129,8 +130,14 @@ export default function ChatBox({ user }) {
                   Budget filter applied: up to Rs {m.filters.max_price}
                 </p>
               )}
-              {m.sources?.length > 0 && (
-                <p className="mt-1 text-xs text-gray-500">Searched: {m.sources.join(', ')}</p>
+              {m.mode === 'live' ? (
+                <p className="mt-1 text-xs text-emerald-700">
+                  Live results from Google Shopping (India)
+                </p>
+              ) : (
+                m.sources?.length > 0 && (
+                  <p className="mt-1 text-xs text-gray-500">Searched: {m.sources.join(', ')}</p>
+                )
               )}
               {m.timings?.total != null && (
                 <p className="mt-1 text-xs text-gray-400">Answered in {m.timings.total}s</p>
