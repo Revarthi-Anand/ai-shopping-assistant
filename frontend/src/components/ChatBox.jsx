@@ -4,12 +4,13 @@ import remarkGfm from 'remark-gfm'
 import { API_URL } from '../config'
 
 const EXAMPLES = [
+  'Suggest something for me',
   'Gift for a friend who travels a lot, under 3000',
   'Compare the Trek backpack and the Laptop Backpack 25L',
   'Does the boAt Airdopes have water resistance?',
 ]
 
-export default function ChatBox() {
+export default function ChatBox({ user }) {
   const [messages, setMessages] = useState([
     {
       role: 'assistant',
@@ -36,7 +37,7 @@ export default function ChatBox() {
       const res = await fetch(`${API_URL}/ask`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question }),
+        body: JSON.stringify({ question, user_id: user?.user_id || null }),
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.detail || 'Something went wrong. Please try again.')
@@ -49,6 +50,8 @@ export default function ChatBox() {
           agent: data.agent,
           sources: data.sources,
           filters: data.filters,
+          personalized: data.personalized,
+          forUser: user?.name,
         },
       ])
     } catch (err) {
@@ -77,10 +80,19 @@ export default function ChatBox() {
                   : 'bg-gray-100 text-gray-800'
               }`}
             >
-              {m.agent && (
-                <span className="inline-block text-xs font-semibold text-indigo-700 bg-indigo-100 rounded-full px-2 py-0.5 mb-2">
-                  {m.agent}
-                </span>
+              {(m.agent || m.personalized) && (
+                <div className="flex flex-wrap gap-2 mb-2">
+                  {m.agent && (
+                    <span className="inline-block text-xs font-semibold text-indigo-700 bg-indigo-100 rounded-full px-2 py-0.5">
+                      {m.agent}
+                    </span>
+                  )}
+                  {m.personalized && (
+                    <span className="inline-block text-xs font-semibold text-emerald-700 bg-emerald-100 rounded-full px-2 py-0.5">
+                      Personalized for {m.forUser}
+                    </span>
+                  )}
+                </div>
               )}
 
               {m.role === 'assistant' ? (
