@@ -5,8 +5,19 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from database import products_collection, users_collection
 from agents import handle
+from contextlib import asynccontextmanager
+from rag import search_products
 
-app = FastAPI(title="AI Shopping Assistant")
+@asynccontextmanager
+async def lifespan(app):
+    try:
+        search_products("warm up", n_results=1)   # load the embedding model once at startup
+    except Exception:
+        pass
+    yield
+
+
+app = FastAPI(title="AI Shopping Assistant", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,

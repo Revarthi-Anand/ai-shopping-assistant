@@ -1,4 +1,5 @@
 import json
+import time
 from dataclasses import dataclass
 from llm import ask_llm
 from rag import search_products
@@ -27,6 +28,38 @@ def prefer_profile(matches, profile, n):
     return ranked[:n]
 
 
+def parse_json(raw):
+    try:
+        return json.loads(raw.replace("```json", "").replace("```", "").strip())
+    except Exception:
+        return None
+
+
+def card(m, reason=""):
+    """The product fields the frontend needs. Live products will add image, url and store."""
+    return {
+        "id": m["id"],
+        "name": m["name"],
+        "category": m.get("category"),
+        "price": m["price"],
+        "rating": m.get("rating"),
+        "image": m.get("image"),
+        "url": m.get("url"),
+        "store": m.get("store"),
+        "reason": reason,
+    }
+
+
+JSON_RULES = (
+    ' Reply with ONLY a JSON object: {"summary": "one friendly sentence", '
+    '"top_pick": {"id": "P1", "reason": "1-2 specific sentences on why it is the best fit, '
+    'mentioning price or key features"}, '
+    '"alternatives": [{"id": "P2", "reason": "short reason"}]}. '
+    "Use only ids from the candidate list, give at most 2 alternatives, "
+    "and set top_pick to null if nothing fits."
+)
+
+
 @dataclass
 class Agent:
     name: str
@@ -34,11 +67,13 @@ class Agent:
     n_results: int = 4
     personalize: bool = True        # use the shopper profile
     profile_in_query: bool = False  # also enrich the search query with the profile
+    structured: bool = False        # return a top pick + alternatives instead of free text
 
     def run(self, question: str, filters: dict | None = None, profile: dict | None = None) -> dict:
         filters = filters or {}
         use_profile = bool(profile) and self.personalize
 
+        t0 = time.perf_counter()
         query = question
         if use_profile and self.profile_in_query:
             hints = profile.get("interests", []) + profile.get("liked_names", [])
@@ -49,32 +84,83 @@ class Agent:
         matches = search_products(query, n_results=fetch, **filters)
         if use_profile:
             matches = prefer_profile(matches, profile, self.n_results)
+        t_retrieve = time.perf_counter() - t0
 
         if not matches:
             return {
                 "agent": self.name,
                 "answer": "I couldn't find any products matching that request and budget. "
                           "Try raising the budget or describing what you need differently.",
+                "picks": None,
                 "sources": [],
                 "filters": filters,
                 "personalized": False,
+                "timings": {"retrieve": round(t_retrieve, 2), "generate": 0},
             }
 
+        t1 = time.perf_counter()
+        active_profile = profile if use_profile else None
+        if self.structured:
+            result = self._structured(question, matches, active_profile)
+        else:
+            result = self._text(question, matches, active_profile)
+        t_generate = time.perf_counter() - t1
+
+        result.update({
+            "agent": self.name,
+            "sources": [m["name"] for m in matches],
+            "filters": filters,
+            "personalized": use_profile,
+            "timings": {"retrieve": round(t_retrieve, 2), "generate": round(t_generate, 2)},
+        })
+        return result
+
+    def _text(self, question, matches, profile):
         context = "\n".join(
             f"- {m['text']} | Rs {m['price']} | rating {m['rating']}" for m in matches
         )
         prompt = f"Retrieved products:\n{context}\n\n"
-        if use_profile:
+        if profile:
+            prompt += profile_text(profile) + "\n\n"
+        prompt += f"Customer message: {question}"
+        return {"answer": ask_llm(prompt, self.role), "picks": None}
+
+    def _structured(self, question, matches, profile):
+        candidates = {f"P{i + 1}": m for i, m in enumerate(matches)}
+        context = "\n".join(
+            f"{pid}: {m['text']} | Rs {m['price']} | rating {m['rating']}"
+            for pid, m in candidates.items()
+        )
+        prompt = f"Candidate products:\n{context}\n\n"
+        if profile:
             prompt += profile_text(profile) + "\n\n"
         prompt += f"Customer message: {question}"
 
-        answer = ask_llm(prompt, self.role)
+        data = parse_json(ask_llm(prompt, self.role + JSON_RULES, json_output=True))
+
+        # The model's answer could not be read: fall back to the closest match
+        if not isinstance(data, dict):
+            return {
+                "answer": "Here is the closest match I found for your request.",
+                "picks": {"top": card(matches[0], "Closest match to your request."), "alternatives": []},
+            }
+
+        summary = str(data.get("summary") or "Here is my pick for you.")
+        top = data.get("top_pick")
+        if not (isinstance(top, dict) and top.get("id") in candidates):
+            return {"answer": summary, "picks": None}   # nothing fits
+
+        alternatives = []
+        for alt in data.get("alternatives") or []:
+            if (isinstance(alt, dict) and alt.get("id") in candidates
+                    and alt["id"] != top["id"] and len(alternatives) < 2
+                    and all(a["id"] != candidates[alt["id"]]["id"] for a in alternatives)):
+                alternatives.append(card(candidates[alt["id"]], str(alt.get("reason", ""))))
+
         return {
-            "agent": self.name,
-            "answer": answer,
-            "sources": [m["name"] for m in matches],
-            "filters": filters,
-            "personalized": use_profile,
+            "answer": summary,
+            "picks": {"top": card(candidates[top["id"]], str(top.get("reason", ""))),
+                      "alternatives": alternatives},
         }
 
 
@@ -87,13 +173,14 @@ AGENTS = {
     "recommend": Agent(
         name="Recommendation Agent",
         role=(
-            "You are a personal shopping advisor. Use ONLY the retrieved products. "
-            "Recommend those that genuinely fit the customer's need, ignore the rest, "
-            "and give the price in rupees. Name one top pick. If nothing fits, say so honestly."
+            "You are a personal shopping advisor. Use ONLY the candidate products. "
+            "Choose the single best top pick for the customer's need and budget, plus up to two alternatives. "
+            "Give specific reasons, and never invent details."
             + PERSONAL_NOTE
         ),
         n_results=4,
         profile_in_query=True,
+        structured=True,
     ),
     "compare": Agent(
         name="Comparison Agent",
@@ -130,13 +217,9 @@ PLANNER_PROMPT = (
 
 
 def plan(question: str):
-    """One LLM call that picks the agent AND extracts search filters."""
-    raw = ask_llm(question, PLANNER_PROMPT)
-    raw = raw.replace("```json", "").replace("```", "").strip()
-    try:
-        data = json.loads(raw)
-    except Exception:
-        data = {}
+    """One fast LLM call that picks the agent AND extracts search filters."""
+    raw = ask_llm(question, PLANNER_PROMPT, json_output=True, level="minimal")
+    data = parse_json(raw) or {}
 
     agent_key = data.get("agent") if data.get("agent") in AGENTS else "recommend"
 
@@ -151,5 +234,11 @@ def plan(question: str):
 
 
 def handle(question: str, profile: dict | None = None) -> dict:
+    t0 = time.perf_counter()
     agent_key, filters = plan(question)
-    return AGENTS[agent_key].run(question, filters, profile)
+    t_plan = time.perf_counter() - t0
+
+    result = AGENTS[agent_key].run(question, filters, profile)
+    result["timings"]["plan"] = round(t_plan, 2)
+    result["timings"]["total"] = round(time.perf_counter() - t0, 2)
+    return result   

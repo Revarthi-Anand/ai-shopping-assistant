@@ -2,12 +2,19 @@
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { API_URL } from '../config'
+import PickCards from './PickCards'
 
 const EXAMPLES = [
   'Suggest something for me',
-  'Gift for a friend who travels a lot, under 3000',
+  'Best earbuds under 1500 for daily commute',
   'Compare the Trek backpack and the Laptop Backpack 25L',
   'Does the boAt Airdopes have water resistance?',
+]
+
+const STAGES = [
+  'Understanding your request...',
+  'Searching products...',
+  'Choosing the best pick...',
 ]
 
 export default function ChatBox({ user }) {
@@ -19,11 +26,21 @@ export default function ChatBox({ user }) {
   ])
   const [input, setInput] = useState('')
   const [loading, setLoading] = useState(false)
+  const [stage, setStage] = useState(0)
   const bottomRef = useRef(null)
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages, loading])
+  }, [messages, loading, stage])
+
+  useEffect(() => {
+    if (!loading) {
+      setStage(0)
+      return
+    }
+    const timer = setInterval(() => setStage((s) => Math.min(s + 1, STAGES.length - 1)), 1800)
+    return () => clearInterval(timer)
+  }, [loading])
 
   async function sendMessage(text) {
     const question = text.trim()
@@ -51,6 +68,8 @@ export default function ChatBox({ user }) {
           sources: data.sources,
           filters: data.filters,
           personalized: data.personalized,
+          picks: data.picks,
+          timings: data.timings,
           forUser: user?.name,
         },
       ])
@@ -72,7 +91,7 @@ export default function ChatBox({ user }) {
         {messages.map((m, i) => (
           <div key={i} className={m.role === 'user' ? 'flex justify-end' : 'flex justify-start'}>
             <div
-              className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm ${
+              className={`max-w-[90%] rounded-2xl px-4 py-3 text-sm ${
                 m.role === 'user'
                   ? 'bg-indigo-600 text-white'
                   : m.isError
@@ -103,6 +122,8 @@ export default function ChatBox({ user }) {
                 m.text
               )}
 
+              {m.picks && <PickCards picks={m.picks} />}
+
               {m.filters?.max_price && (
                 <p className="mt-2 text-xs text-gray-500">
                   Budget filter applied: up to Rs {m.filters.max_price}
@@ -111,11 +132,14 @@ export default function ChatBox({ user }) {
               {m.sources?.length > 0 && (
                 <p className="mt-1 text-xs text-gray-500">Searched: {m.sources.join(', ')}</p>
               )}
+              {m.timings?.total != null && (
+                <p className="mt-1 text-xs text-gray-400">Answered in {m.timings.total}s</p>
+              )}
             </div>
           </div>
         ))}
 
-        {loading && <p className="text-sm text-gray-500">Thinking...</p>}
+        {loading && <p className="text-sm text-gray-500">{STAGES[stage]}</p>}
         <div ref={bottomRef} />
       </div>
 
@@ -152,4 +176,4 @@ export default function ChatBox({ user }) {
       </div>
     </div>
   )
-}
+} 
