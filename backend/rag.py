@@ -19,6 +19,7 @@ def search_products(question, n_results=4, max_price=None, category=None):
         where = {"$and": conditions}
 
     results = collection.query(query_texts=[question], n_results=n_results, where=where)
+    ids = results["ids"][0]
     documents = results["documents"][0]
     metadatas = results["metadatas"][0]
-    return [{**meta, "text": doc} for meta, doc in zip(metadatas, documents)]
+    return [{**meta, "text": doc, "id": int(i)} for i, meta, doc in zip(ids, metadatas, documents)]
