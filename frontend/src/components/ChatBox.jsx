@@ -10,7 +10,7 @@ const EXAMPLES = [
   'Compare the Trek backpack and the Laptop Backpack 25L',
   'Does the boAt Airdopes have water resistance?',
 ]
-
+const FOLLOW_UPS = ['Show me a cheaper one', 'Show me other options', 'Compare these products']
 const STAGES = [
   'Understanding your request...',
   'Searching products...',
@@ -69,6 +69,7 @@ export default function ChatBox({ user }) {
           filters: data.filters,
           personalized: data.personalized,
           picks: data.picks,
+          verification: data.verification,
           mode: data.mode,
           timings: data.timings,
           forUser: user?.name,
@@ -123,7 +124,7 @@ export default function ChatBox({ user }) {
                 m.text
               )}
 
-              {m.picks && <PickCards picks={m.picks} />}
+                            {m.picks && <PickCards picks={m.picks} verification={m.verification} />}
 
               {m.filters?.max_price && (
                 <p className="mt-2 text-xs text-gray-500">

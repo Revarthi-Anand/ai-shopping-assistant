@@ -3,12 +3,12 @@ PRICE_WEIGHT = 0.3   # small bonus for lower price (higher = price matters more)
 
 
 def rank_products(products, max_price=None):
-    """Sort best-first by a confidence-adjusted rating plus a small value-for-money adjustment."""
+    """Sort best-first and attach the numbers behind each score, so the ranking can be explained."""
     rated = [p["rating"] for p in products if p.get("rating")]
     prior = sum(rated) / len(rated) if rated else 3.5
     ref = max_price or max((p["price"] for p in products), default=1) or 1
 
-    def score(p):
+    for p in products:
         rating = p.get("rating")
         try:
             votes = int(p.get("rating_count") or 0)
@@ -18,8 +18,10 @@ def rank_products(products, max_price=None):
             quality = prior - 0.3     # unrated products rank below rated ones
         else:
             quality = (votes / (votes + M)) * rating + (M / (votes + M)) * prior
-        return quality - PRICE_WEIGHT * (p["price"] / ref)
+        price_part = PRICE_WEIGHT * (p["price"] / ref)
+        p["votes"] = votes
+        p["quality"] = round(quality, 2)
+        p["price_part"] = round(price_part, 2)
+        p["score"] = round(quality - price_part, 3)
 
-    for p in products:
-        p["score"] = round(score(p), 3)
     return sorted(products, key=lambda p: p["score"], reverse=True)

@@ -1,18 +1,23 @@
-import chromadb
+import json
 from database import products_collection
-
-client = chromadb.PersistentClient(path="chroma_db")
-collection = client.get_or_create_collection(name="products")
+from rag import embed, INDEX_PATH
 
 products = list(products_collection.find({}, {"_id": 0}))
+texts = [f"{p['name']}. {p['category']}. {p['description']}" for p in products]
+vectors = embed(texts, "RETRIEVAL_DOCUMENT")
 
-collection.upsert(
-    ids=[str(p["id"]) for p in products],
-    documents=[f"{p['name']}. {p['category']}. {p['description']}" for p in products],
-    metadatas=[
-        {"name": p["name"], "price": p["price"], "category": p["category"], "rating": p["rating"]}
-        for p in products
-    ],
-)
+index = [
+    {
+        "id": p["id"],
+        "name": p["name"],
+        "category": p["category"],
+        "price": p["price"],
+        "rating": p["rating"],
+        "text": text,
+        "embedding": vector,
+    }
+    for p, text, vector in zip(products, texts, vectors)
+]
 
-print(f"Indexed {collection.count()} products")
+INDEX_PATH.write_text(json.dumps(index), encoding="utf-8")
+print(f"Indexed {len(index)} products into {INDEX_PATH.name}")

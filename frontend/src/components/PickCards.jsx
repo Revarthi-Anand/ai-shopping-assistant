@@ -1,3 +1,48 @@
+function Badge({ ok = true, children }) {
+  return (
+    <span
+      className={`text-xs font-medium rounded-full px-2 py-0.5 ${
+        ok ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-700'
+      }`}
+    >
+      {children}
+    </span>
+  )
+}
+
+function VerificationBar({ v }) {
+  if (!v) return null
+  return (
+    <div className="flex flex-wrap gap-2">
+      {v.budget_ok === true && <Badge>Verified: within your budget</Badge>}
+      {v.budget_ok === false && <Badge ok={false}>Over budget</Badge>}
+      <Badge ok={v.grounded}>
+        {v.grounded ? `Verified: from ${v.source}` : 'Source not verified'}
+      </Badge>
+      <Badge>
+        {v.corrected > 0 ? `${v.corrected} price claim corrected` : 'Prices in reasons checked'}
+      </Badge>
+    </div>
+  )
+}
+
+function Breakdown({ b }) {
+  if (!b) return null
+  return (
+    <details className="mt-2 text-xs text-gray-500">
+      <summary className="cursor-pointer font-medium text-indigo-700">How was this ranked?</summary>
+      <ul className="mt-1 space-y-0.5">
+        <li>
+          Store rating: {b.rating ?? 'n/a'} from {Number(b.votes || 0).toLocaleString('en-IN')} ratings
+        </li>
+        <li>Trust-adjusted rating: {b.adjusted_rating}</li>
+        <li>Price factor: -{b.price_penalty}</li>
+        <li className="font-medium text-gray-700">Final score: {b.score}</li>
+      </ul>
+    </details>
+  )
+}
+
 function ProductCard({ product, highlight }) {
   return (
     <div
@@ -27,15 +72,19 @@ function ProductCard({ product, highlight }) {
         ) : null}
       </div>
       {product.delivery && <p className="text-xs text-gray-500 mt-1">{product.delivery}</p>}
+      {product.warning && (
+        <p className="mt-2 text-xs text-amber-800 bg-amber-50 rounded px-2 py-1">{product.warning}</p>
+      )}
       {product.reason && (
         <p className="mt-2 text-sm text-gray-600">
           <span className="font-semibold text-gray-800">Why: </span>
           {product.reason}
         </p>
       )}
-            {product.basis && (
+      {product.basis && (
         <p className="mt-2 text-xs font-medium text-indigo-700">{product.basis}</p>
       )}
+      <Breakdown b={product.breakdown} />
       {product.url && (
         <a
           href={product.url}
@@ -50,12 +99,13 @@ function ProductCard({ product, highlight }) {
   )
 }
 
-export default function PickCards({ picks }) {
+export default function PickCards({ picks, verification }) {
   const all = [picks.top, ...picks.alternatives]
   const isLive = all.some((p) => p.url)
 
   return (
     <div className="mt-3 space-y-3">
+      <VerificationBar v={verification} />
       <ProductCard product={picks.top} highlight />
       {picks.alternatives.length > 0 && (
         <>

@@ -19,7 +19,12 @@ export default function ProductGrid() {
       })
   }, [])
 
-  if (loading) return <p className="text-gray-500">Loading products...</p>
+    if (loading)
+    return (
+      <p className="text-gray-500">
+        Loading products... (the free server can take up to a minute to wake up)
+      </p>
+    )
   if (error) return <p className="text-red-600">{error}</p>
 
   return (

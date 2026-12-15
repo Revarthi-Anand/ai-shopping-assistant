@@ -1,3 +1,4 @@
+import os
 import uuid
 from typing import Optional
 from fastapi import FastAPI, HTTPException
@@ -5,22 +6,16 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from database import products_collection, users_collection
 from agents import handle
-from contextlib import asynccontextmanager
-from rag import search_products
+import traceback
 
-@asynccontextmanager
-async def lifespan(app):
-    try:
-        search_products("warm up", n_results=1)   # load the embedding model once at startup
-    except Exception:
-        pass
-    yield
+app = FastAPI(title="AI Shopping Assistant")
 
-
-app = FastAPI(title="AI Shopping Assistant", lifespan=lifespan)
+# Deployed website address(es), set as FRONTEND_ORIGIN on the server (comma separated)
+origins = [o.strip().rstrip("/") for o in os.getenv("FRONTEND_ORIGIN", "").split(",") if o.strip()]
 
 app.add_middleware(
     CORSMiddleware,
+    allow_origins=origins,
     allow_origin_regex=r"http://(localhost|127\.0\.0\.1):\d+",
     allow_methods=["*"],
     allow_headers=["*"],
@@ -103,15 +98,17 @@ def load_profile(user_id: Optional[str]):
 class AskRequest(BaseModel):
     question: str
     user_id: Optional[str] = None
+    context: Optional[dict] = None
 
 
 @app.post("/ask")
 def ask(req: AskRequest):
     profile = load_profile(req.user_id)
     try:
-        return handle(req.question, profile)
+        return handle(req.question, profile, req.context)
     except Exception:
-        raise HTTPException(
+        traceback.print_exc()
+        raise HTTPException(    
             status_code=503,
             detail="The AI service is busy right now. Please try again in a moment.",
         )
